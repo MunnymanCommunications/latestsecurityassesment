@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { SecurityAnalysis } from '../types';
+import { SecurityAnalysis, AssessmentMode } from '../types';
 
 /**
  * Custom error for when Google Maps API key is likely restricted.
@@ -92,33 +92,7 @@ export const getAerialViewFromAddress = async (address: string, zoom: number): P
   }
 };
 
-/**
- * Performs a multimodal security analysis using both the property address and its satellite image.
- * @param address The property address string.
- * @param imageBase64 The base64-encoded satellite image.
- * @param markerCoords The user-placed coordinates indicating the structure of interest.
- * @returns A promise that resolves to a SecurityAnalysis object.
- */
-export const getSecurityAnalysis = async (
-    address: string, 
-    imageBase64: string,
-    markerCoords: { x: number, y: number } | null
-): Promise<SecurityAnalysis> => {
-  const apiKey = import.meta.env.VITE_API_KEY;
-  if (!apiKey) {
-    throw new Error("Gemini API Key is not configured. Please ensure VITE_API_KEY is set in your environment variables.");
-  }
-  
-  // Extract the raw base64 data from the data URL prefix.
-  const base64Data = imageBase64.split(',')[1];
-
-  const imagePart = {
-    inlineData: {
-      mimeType: 'image/jpeg', // Google Maps Static API returns JPEG.
-      data: base64Data,
-    },
-  };
-  
+const getExteriorPrompt = (address: string, markerCoords: { x: number, y: number } | null): string => {
   let promptText = `You are a world-class physical security consultant. Analyze the provided satellite image for "${address}" and create a professional security camera plan. Your response must be a single, valid JSON object.`;
 
   if (markerCoords) {
@@ -130,15 +104,56 @@ export const getSecurityAnalysis = async (
 Follow these directives precisely:
 
 1.  **Zero Blind Spots:** Your primary goal is 100% exterior coverage. Eliminate all blind spots. Place cameras on ALL SIDES of the central building(s) and any significant detached structures to ensure a complete defensive perimeter.
-
 2.  **Professional Mounting:** Mount cameras ONLY on existing infrastructure (building walls, eaves, rooftops, fences, poles). Use rooftops for wide, unobstructed views. For large open areas (parking lots, fields), place cameras on surrounding perimeter structures, not "floating" in the middle of the open space.
-
 3.  **In-Depth Analysis:** Provide a comprehensive security overview. Identify threat vectors, scrutinize access points (doors, windows), and evaluate environmental factors (landscaping for concealment, lighting, etc.).
-
 4.  **Detailed Justification:** For each camera, provide a specific location (using cardinal directions), a detailed reason referencing a specific vulnerability from your overview, and a functional camera type (e.g., "4K Turret Camera with IR").
-
 5.  **Equipment Summary:** Tally the total quantity of each camera type needed in the \`cameraSummary\`.
 `;
+  return promptText;
+}
+
+const getInteriorPrompt = (): string => {
+  return `You are a world-class physical security consultant specializing in interior spaces. Analyze the provided floor plan or blueprint and create a professional security camera and sensor plan. Your response must be a single, valid JSON object.
+
+Follow these directives precisely:
+
+1.  **Complete Interior Coverage:** Your primary goal is to eliminate all interior blind spots in high-traffic and high-risk areas. Focus on covering all entry points (doors, windows, garage access), hallways, stairwells, and common areas (living rooms, kitchens).
+2.  **Strategic Placement:** Recommend placements that provide clear lines of sight without being overly intrusive. Consider corners of rooms for the widest viewing angles.
+3.  **Comprehensive Analysis:** Provide a detailed security overview. Identify vulnerabilities based on the layout, such as unprotected entry points, long hallways that create blind spots, or large windows that are potential weak points.
+4.  **Detailed Justification:** For each device, provide a specific location (e.g., "Ceiling corner of the living room overlooking the main entrance", "Above the sliding glass door in the kitchen"), a detailed reason referencing a specific vulnerability, and a functional device type (e.g., "Indoor Dome Camera with Night Vision", "Door/Window Contact Sensor", "Motion Detector").
+5.  **Equipment Summary:** Tally the total quantity of each device type needed in the \`cameraSummary\`. This should include all cameras and sensors.`;
+}
+
+/**
+ * Performs a multimodal security analysis using a property address/image and assessment mode.
+ * @param address The property address string (or a placeholder for interior mode).
+ * @param imageBase64 The base64-encoded image (satellite or floor plan).
+ * @param markerCoords The user-placed coordinates indicating the structure of interest (exterior mode only).
+ * @param mode The type of assessment to perform ('exterior' or 'interior').
+ * @returns A promise that resolves to a SecurityAnalysis object.
+ */
+export const getSecurityAnalysis = async (
+    address: string, 
+    imageBase64: string,
+    markerCoords: { x: number, y: number } | null,
+    mode: AssessmentMode
+): Promise<SecurityAnalysis> => {
+  const apiKey = import.meta.env.VITE_API_KEY;
+  if (!apiKey) {
+    throw new Error("Gemini API Key is not configured. Please ensure VITE_API_KEY is set in your environment variables.");
+  }
+  
+  // Extract the raw base64 data from the data URL prefix.
+  const base64Data = imageBase64.split(',')[1];
+
+  const imagePart = {
+    inlineData: {
+      mimeType: 'image/jpeg', // Using a common type, Gemini can handle various image formats.
+      data: base64Data,
+    },
+  };
+  
+  const promptText = mode === 'exterior' ? getExteriorPrompt(address, markerCoords) : getInteriorPrompt();
 
   const textPart = {
     text: promptText
@@ -149,44 +164,44 @@ Follow these directives precisely:
     properties: {
       overview: {
         type: Type.STRING,
-        description: "A comprehensive security overview of the property. It should detail perimeter security, access points, building vulnerabilities (windows, doors), and environmental factors like landscaping that could provide concealment. This should be a detailed paragraph."
+        description: "A comprehensive security overview of the property. It should detail perimeter security, access points, building vulnerabilities (windows, doors), and environmental factors. This should be a detailed paragraph."
       },
       placements: {
         type: Type.ARRAY,
-        description: "A list of recommended camera placements.",
+        description: "A list of recommended camera or sensor placements.",
         items: {
           type: Type.OBJECT,
           required: ["location", "reason", "cameraType"],
           properties: {
             location: {
               type: Type.STRING,
-              description: "The specific location for the camera, using cardinal directions (e.g., 'Northeast corner of the house', 'West-facing garage door', 'South side patio')."
+              description: "The specific location for the device (e.g., 'Northeast corner of the house', 'Living room ceiling corner')."
             },
             reason: {
               type: Type.STRING,
-              description: "The reason for placing a camera here, explaining what it covers and what threats it mitigates based on the image."
+              description: "The reason for placing a device here, explaining what it covers and what threats it mitigates."
             },
             cameraType: {
               type: Type.STRING,
-              description: "The recommended type of camera (e.g., 'Doorbell Camera', '4K Bullet Camera with Motorized Zoom', 'Floodlight Cam')."
+              description: "The recommended type of device (e.g., '4K Bullet Camera', 'Door/Window Contact Sensor', 'Indoor Dome Camera')."
             }
           }
         }
       },
       cameraSummary: {
         type: Type.ARRAY,
-        description: "A summary list of the total quantity required for each camera type.",
+        description: "A summary list of the total quantity required for each device type.",
         items: {
           type: Type.OBJECT,
           required: ["cameraType", "quantity"],
           properties: {
             cameraType: {
               type: Type.STRING,
-              description: "The type of camera."
+              description: "The type of device."
             },
             quantity: {
               type: Type.NUMBER,
-              description: "The total number of this camera type needed."
+              description: "The total number of this device type needed."
             }
           }
         }

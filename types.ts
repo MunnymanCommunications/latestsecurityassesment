@@ -24,3 +24,5 @@ export enum AnalysisStep {
   COMPLETE,
   ERROR
 }
+
+export type AssessmentMode = 'exterior' | 'interior';

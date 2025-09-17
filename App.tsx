@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useRef } from 'react';
-import { AnalysisStep, SecurityAnalysis } from './types';
+import { AnalysisStep, SecurityAnalysis, AssessmentMode } from './types';
 import { getAerialViewFromAddress, getSecurityAnalysis, MapsRequestDeniedError } from './services/geminiService';
 import { generatePdfReport } from './services/pdfGenerator';
 import LocationInput from './components/LocationInput';
@@ -13,6 +13,7 @@ import LoadingSpinner from './components/LoadingSpinner';
 import SparklesIcon from './components/icons/SparklesIcon';
 import ZoomInIcon from './components/icons/ZoomInIcon';
 import ZoomOutIcon from './components/icons/ZoomOutIcon';
+import FileUpload from './components/FileUpload';
 
 
 const INITIAL_ZOOM = 19;
@@ -37,6 +38,13 @@ const App: React.FC = () => {
   const [markerCoords, setMarkerCoords] = useState<{ x: number, y: number } | null>(null);
   const [scale, setScale] = useState(MIN_SCALE);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [assessmentMode, setAssessmentMode] = useState<AssessmentMode>('exterior');
+  const [exteriorInputMode, setExteriorInputMode] = useState<'address' | 'upload'>('address');
+  
+  // State for the exterior upload form
+  const [exteriorUploadLocation, setExteriorUploadLocation] = useState('');
+  const [exteriorUploadImage, setExteriorUploadImage] = useState<string | null>(null);
+
 
   const aerialViewRef = useRef<HTMLDivElement>(null);
   
@@ -82,20 +90,46 @@ const App: React.FC = () => {
     fetchImage(zoomLevel);
   };
 
+  const handleImageUpload = (imageBase64: string, fileName: string) => {
+    setError('');
+    setAerialImage(imageBase64);
+    setSecurityAnalysis(null);
+    setMarkerCoords(null);
+    setLocation(fileName); // Use the file name as a placeholder for display
+    setStep(AnalysisStep.AWAITING_ANALYSIS);
+  };
+  
+  const handleExteriorUploadProceed = () => {
+    if (!exteriorUploadLocation || !exteriorUploadImage) return;
+  
+    setError('');
+    setAerialImage(exteriorUploadImage);
+    setLocation(exteriorUploadLocation);
+    setSecurityAnalysis(null);
+    setMarkerCoords(null);
+    setStep(AnalysisStep.AWAITING_ANALYSIS);
+  };
+
   const handleStartAnalysis = useCallback(async () => {
-    if (!aerialImage || isLoading || !markerCoords) return;
+    if (!aerialImage || isLoading) return;
+    if (assessmentMode === 'exterior' && !markerCoords) return;
 
     setError('');
     setStep(AnalysisStep.ANALYZING);
 
     try {
-      const analysis = await getSecurityAnalysis(location, aerialImage, markerCoords);
+      const analysis = await getSecurityAnalysis(
+        location,
+        aerialImage,
+        assessmentMode === 'exterior' ? markerCoords : null,
+        assessmentMode
+      );
       setSecurityAnalysis(analysis);
       setStep(AnalysisStep.COMPLETE);
     } catch (err) {
       handleError(err);
     }
-  }, [location, aerialImage, isLoading, markerCoords]);
+  }, [location, aerialImage, isLoading, markerCoords, assessmentMode]);
 
   const handleGenerateReport = async () => {
     if (!aerialViewRef.current || !securityAnalysis || isGeneratingPdf) return;
@@ -103,7 +137,8 @@ const App: React.FC = () => {
     setIsGeneratingPdf(true);
     setError('');
     try {
-      await generatePdfReport(aerialViewRef.current, securityAnalysis, location);
+      const reportTitle = assessmentMode === 'exterior' ? location : 'Interior Security Plan';
+      await generatePdfReport(aerialViewRef.current, securityAnalysis, reportTitle);
     } catch (err) {
        console.error("Failed to generate PDF:", err);
        const errorMessage = err instanceof Error ? `Failed to generate PDF: ${err.message}` : 'An unknown error occurred during PDF generation.';
@@ -122,6 +157,10 @@ const App: React.FC = () => {
     setScale(MIN_SCALE);
     setZoomLevel(INITIAL_ZOOM);
     setMarkerCoords(null);
+    setExteriorInputMode('address');
+    setExteriorUploadLocation('');
+    setExteriorUploadImage(null);
+    // Don't reset assessmentMode, user might want to do another of the same type
   };
 
   const handleZoomIn = () => {
@@ -139,16 +178,31 @@ const App: React.FC = () => {
       fetchImage(newZoom);
     }
   };
-
+  
+  const switchExteriorInputMode = (mode: 'address' | 'upload') => {
+    if (mode === exteriorInputMode) return;
+    setExteriorInputMode(mode);
+    setLocation('');
+    setExteriorUploadLocation('');
+    setExteriorUploadImage(null);
+    setAerialImage(null);
+    setError('');
+  }
 
   const getLoadingMessage = (): string => {
     if (step === AnalysisStep.FETCHING_IMAGE) {
       return "Retrieving satellite imagery from Google Maps...";
     }
     if (step === AnalysisStep.ANALYZING) {
-      return "Analyzing property image and recommending camera placements...";
+      return "Analyzing property and preparing security recommendations...";
     }
     return "";
+  }
+  
+  const getHeaderText = () => {
+    return assessmentMode === 'exterior' 
+      ? "Enter an address to get a satellite image and a complete exterior security plan."
+      : "Upload a floor plan or blueprint for a comprehensive interior security plan.";
   }
 
   // Client-side scaling is only enabled after analysis.
@@ -157,40 +211,107 @@ const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-indigo-950 text-white flex flex-col items-center p-4 sm:p-8 font-sans relative">
-      <header className="text-center mb-8">
+      <header className="text-center mb-8 w-full max-w-3xl">
         <div className="flex justify-center items-center gap-4 mb-2">
             <MapPinIcon className="w-10 h-10 text-blue-400" />
             <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-300">
                 AI Security Surveyor
             </h1>
         </div>
-        <p className="text-lg text-indigo-300 max-w-2xl">
-          Enter an address to get a satellite image and receive a complete security camera plan.
+        <p className="text-lg text-indigo-300">
+         {getHeaderText()}
         </p>
       </header>
 
       <main className="w-full flex flex-col items-center gap-8">
+        
+        <div className="flex justify-center bg-indigo-900/70 backdrop-blur-sm p-1 rounded-full mb-4 border border-indigo-800 shadow-lg">
+          <button 
+            onClick={() => { setAssessmentMode('exterior'); handleReset(); }} 
+            className={`px-4 sm:px-6 py-2 text-sm sm:text-base font-semibold rounded-full transition-colors duration-300 ${assessmentMode === 'exterior' ? 'bg-blue-600 text-white' : 'text-indigo-300 hover:text-white'}`}
+            aria-pressed={assessmentMode === 'exterior'}
+          >
+            Exterior Assessment
+          </button>
+          <button 
+            onClick={() => { setAssessmentMode('interior'); handleReset(); }} 
+            className={`px-4 sm:px-6 py-2 text-sm sm:text-base font-semibold rounded-full transition-colors duration-300 ${assessmentMode === 'interior' ? 'bg-blue-600 text-white' : 'text-indigo-300 hover:text-white'}`}
+            aria-pressed={assessmentMode === 'interior'}
+          >
+            Interior Assessment
+          </button>
+        </div>
+
+
         {step === AnalysisStep.INPUT && (
           <div className="w-full flex flex-col items-center animate-fade-in">
-            <LocationInput 
-              location={location}
-              setLocation={setLocation}
-              onSubmit={handleFormSubmit}
-              isLoading={isLoading}
-              buttonText="Get Aerial View"
-            />
+            {assessmentMode === 'exterior' ? (
+              <div className="w-full max-w-2xl">
+                <div className="flex justify-center bg-indigo-900/70 backdrop-blur-sm p-1 rounded-full mb-6 border border-indigo-800 shadow-lg max-w-sm mx-auto">
+                    <button onClick={() => switchExteriorInputMode('address')} className={`w-1/2 px-4 py-2 text-sm font-semibold rounded-full transition-colors duration-300 ${exteriorInputMode === 'address' ? 'bg-blue-600/50 text-white' : 'text-indigo-300 hover:text-white'}`} aria-pressed={exteriorInputMode === 'address'}>
+                        By Address
+                    </button>
+                    <button onClick={() => switchExteriorInputMode('upload')} className={`w-1/2 px-4 py-2 text-sm font-semibold rounded-full transition-colors duration-300 ${exteriorInputMode === 'upload' ? 'bg-blue-600/50 text-white' : 'text-indigo-300 hover:text-white'}`} aria-pressed={exteriorInputMode === 'upload'}>
+                        By Image Upload
+                    </button>
+                </div>
+
+                {exteriorInputMode === 'address' && (
+                    <LocationInput 
+                        location={location}
+                        setLocation={setLocation}
+                        onSubmit={handleFormSubmit}
+                        isLoading={isLoading}
+                        buttonText="Get Aerial View"
+                    />
+                )}
+
+                {exteriorInputMode === 'upload' && (
+                  <div className="w-full flex flex-col items-center gap-4">
+                     <input
+                        type="text"
+                        value={exteriorUploadLocation}
+                        onChange={(e) => setExteriorUploadLocation(e.target.value)}
+                        placeholder="Enter property address or description (required)"
+                        className="w-full bg-indigo-900 border-2 border-indigo-800 rounded-lg shadow-lg px-6 py-4 placeholder-indigo-400 text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        disabled={isLoading}
+                      />
+                    <FileUpload 
+                      onImageUpload={(base64, file) => setExteriorUploadImage(base64)} 
+                      isLoading={isLoading}
+                    />
+                    <button 
+                      onClick={handleExteriorUploadProceed}
+                      disabled={!exteriorUploadLocation || !exteriorUploadImage || isLoading}
+                      className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-800 disabled:cursor-not-allowed text-white font-bold py-3 px-8 rounded-full transition-colors text-lg shadow-lg flex items-center justify-center gap-3 w-full sm:w-auto"
+                    >
+                      Proceed to Analysis
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : ( // Interior mode
+              <FileUpload 
+                onImageUpload={(base64, file) => handleImageUpload(base64, file.name)} 
+                isLoading={isLoading}
+              />
+            )}
           </div>
         )}
 
         {(step === AnalysisStep.ERROR) && (
           <div className="w-full max-w-2xl flex flex-col items-center animate-fade-in">
-             <LocationInput 
-              location={location}
-              setLocation={setLocation}
-              onSubmit={handleFormSubmit}
-              isLoading={isLoading}
-              buttonText="Get Aerial View"
-            />
+             {assessmentMode === 'exterior' ? (
+                <LocationInput 
+                  location={location}
+                  setLocation={setLocation}
+                  onSubmit={handleFormSubmit}
+                  isLoading={isLoading}
+                  buttonText="Get Aerial View"
+                />
+             ) : (
+                <p className="text-lg text-indigo-300 mb-4">There was an error with the file upload.</p>
+             )}
             <ErrorMessage message={error} />
             <button 
               onClick={handleReset} 
@@ -204,13 +325,15 @@ const App: React.FC = () => {
         {(step !== AnalysisStep.INPUT && step !== AnalysisStep.ERROR) && (
           <div className="w-full max-w-5xl flex flex-col items-center gap-8 animate-fade-in">
             <div className="w-full p-4 bg-indigo-900 rounded-xl shadow-lg border border-indigo-800">
-                <p className="text-gray-300 font-mono text-sm break-words"><span className="font-bold text-blue-400">Address:</span> {location}</p>
+                <p className="text-gray-300 font-mono text-sm break-words">
+                  <span className="font-bold text-blue-400">{assessmentMode === 'exterior' ? 'Location:' : 'File:'}</span> {location}
+                </p>
             </div>
             <AerialView 
               ref={aerialViewRef}
               imageUrl={aerialImage}
               markerCoords={markerCoords}
-              onImageClick={step === AnalysisStep.AWAITING_ANALYSIS ? setMarkerCoords : undefined}
+              onImageClick={(assessmentMode === 'exterior' && step === AnalysisStep.AWAITING_ANALYSIS) ? setMarkerCoords : undefined}
               scale={scale}
               onZoomIn={() => setScale(s => Math.min(s + SCALE_STEP, MAX_SCALE))}
               onZoomOut={() => setScale(s => Math.max(s - SCALE_STEP, MIN_SCALE))}
@@ -228,30 +351,42 @@ const App: React.FC = () => {
             
             {step === AnalysisStep.AWAITING_ANALYSIS && !isLoading && (
               <div className="text-center bg-indigo-900/50 border border-indigo-800 rounded-lg p-6 w-full max-w-2xl flex flex-col items-center gap-6">
-                <div className="w-full">
-                    <h3 className="text-lg font-bold text-white mb-2">Step 1: Frame the Property</h3>
-                    <p className="text-indigo-300 text-sm mb-3">Use the buttons below to zoom and center the property in the image.</p>
-                    <div className="flex justify-center items-center gap-2">
-                        <button onClick={handleZoomOut} disabled={zoomLevel <= MIN_ZOOM || isLoading} className="bg-indigo-800 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-full p-2 transition-colors"><ZoomOutIcon /></button>
-                        <span className="font-mono bg-indigo-950 text-indigo-200 text-sm font-bold px-4 py-2 rounded-md w-24 text-center">Zoom: {zoomLevel}</span>
-                        <button onClick={handleZoomIn} disabled={zoomLevel >= MAX_ZOOM || isLoading} className="bg-indigo-800 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-full p-2 transition-colors"><ZoomInIcon /></button>
+                
+                {assessmentMode === 'exterior' && (
+                  <>
+                    <div className="w-full">
+                        <h3 className="text-lg font-bold text-white mb-2">Step 1: Frame the Property</h3>
+                        <p className="text-indigo-300 text-sm mb-3">Use the buttons below to zoom and center the property in the image.</p>
+                        <div className="flex justify-center items-center gap-2">
+                            <button onClick={handleZoomOut} disabled={zoomLevel <= MIN_ZOOM || isLoading} className="bg-indigo-800 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-full p-2 transition-colors"><ZoomOutIcon /></button>
+                            <span className="font-mono bg-indigo-950 text-indigo-200 text-sm font-bold px-4 py-2 rounded-md w-24 text-center">Zoom: {zoomLevel}</span>
+                            <button onClick={handleZoomIn} disabled={zoomLevel >= MAX_ZOOM || isLoading} className="bg-indigo-800 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-full p-2 transition-colors"><ZoomInIcon /></button>
+                        </div>
                     </div>
-                </div>
-                 <div className="w-full border-t border-indigo-800 my-2"></div>
-                <div className="w-full">
-                    <h3 className="text-lg font-bold text-white mb-2">Step 2: Mark the Target</h3>
-                    <p className="text-indigo-300 text-sm">Click on the main building in the image above to set a focus point for the analysis.</p>
-                </div>
+                    <div className="w-full border-t border-indigo-800 my-2"></div>
+                    <div className="w-full">
+                        <h3 className="text-lg font-bold text-white mb-2">Step 2: Mark the Target</h3>
+                        <p className="text-indigo-300 text-sm">Click on the main building in the image above to set a focus point for the analysis.</p>
+                    </div>
+                  </>
+                )}
+
+                {assessmentMode === 'interior' && (
+                   <div className="w-full">
+                        <h3 className="text-lg font-bold text-white mb-2">Ready to Analyze</h3>
+                        <p className="text-indigo-300 text-sm">The uploaded image is ready. Click the button below to begin the analysis.</p>
+                    </div>
+                )}
 
                 <button 
                   onClick={handleStartAnalysis} 
-                  disabled={!markerCoords || isLoading}
+                  disabled={(assessmentMode === 'exterior' && !markerCoords) || isLoading}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-800 disabled:cursor-not-allowed text-white font-bold py-3 px-8 rounded-full transition-colors text-lg shadow-lg flex items-center justify-center gap-3 w-full sm:w-auto"
                 >
                   <SparklesIcon className="w-6 h-6"/>
                   Analyze Security
                 </button>
-                { !markerCoords && !isLoading && <p className="text-xs text-amber-400 -mt-4">Please place a marker on the image before analyzing.</p> }
+                {assessmentMode === 'exterior' && !markerCoords && !isLoading && <p className="text-xs text-amber-400 -mt-4">Please place a marker on the image before analyzing.</p> }
               </div>
             )}
 

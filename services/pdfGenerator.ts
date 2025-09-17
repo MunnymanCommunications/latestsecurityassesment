@@ -9,7 +9,7 @@ const LINE_HEIGHT = 7;
 export const generatePdfReport = async (
   elementToCapture: HTMLElement,
   analysis: SecurityAnalysis,
-  address: string
+  reportTitle: string
 ) => {
   // Use html2canvas to capture the aerial view with markers
   const canvas = await html2canvas(elementToCapture, {
@@ -33,7 +33,7 @@ export const generatePdfReport = async (
 
   pdf.setFontSize(FONT_SIZE_NORMAL);
   pdf.setFont('helvetica', 'normal');
-  pdf.text(address, pageWidth / 2, yPosition, { align: 'center' });
+  pdf.text(reportTitle, pageWidth / 2, yPosition, { align: 'center' });
   yPosition += 15;
 
   // --- Aerial Image ---
@@ -128,6 +128,6 @@ export const generatePdfReport = async (
   }
   
   // Sanitize address for filename
-  const safeFilename = address.replace(/[^a-z0-9]/gi, '_').toLowerCase();
+  const safeFilename = reportTitle.replace(/[^a-z0-9]/gi, '_').toLowerCase();
   pdf.save(`security_report_${safeFilename}.pdf`);
 };
